@@ -1,0 +1,9 @@
+# Zephyr build output
+build/
+build-*/
+
+# clangd index cache
+.cache/
+
+# Zephyr test tool output
+twister-out*/
