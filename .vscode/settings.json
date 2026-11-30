@@ -1,0 +1,12 @@
+{
+  "terminal.integrated.env.linux": {
+    "PATH": "${env:HOME}/zephyrproject/.venv/bin:${env:PATH}",
+    "VIRTUAL_ENV": "${env:HOME}/zephyrproject/.venv",
+    "ZEPHYR_BASE": "${env:HOME}/zephyrproject/zephyr"
+  },
+  "clangd.arguments": [
+    "--compile-commands-dir=${workspaceFolder}/build",
+    "--query-driver=${env:HOME}/zephyr-sdk-*/**/arm-zephyr-eabi-gcc",
+    "--header-insertion=never"
+  ]
+}
