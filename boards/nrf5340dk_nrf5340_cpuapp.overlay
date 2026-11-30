@@ -3,6 +3,7 @@
 / {
 	aliases {
 		led0 = &led2;
+		bme280 = &bme280_sensor;
 	};
 
 	chosen {
@@ -26,5 +27,10 @@
 		segment-remap;
 		com-invdir;
 		prechargep = <0x22>;
+	};
+
+	bme280_sensor: bme280@76 {
+		compatible = "bosch,bme280";
+		reg = <0x76>;
 	};
 };

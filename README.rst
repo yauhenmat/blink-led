@@ -40,7 +40,22 @@ For the nRF5340 DK, connect a 128x64 I2C SSD1306 module as follows:
 * SCL to Arduino SCL (P1.03)
 
 The board overlay configures the display at I2C address ``0x3c``. The OLED
-shows the current LED state while the LED continues to blink.
+shows sensor readings and the LED state.
+
+BME280 sensor
+*************
+
+Connect the BME280 module to the same I2C pins:
+
+* VCC to 3V3
+* GND to GND
+* SDA to Arduino SDA (P1.02)
+* SCL to Arduino SCL (P1.03)
+
+The overlay configures the sensor at I2C address ``0x76``. If the module's
+SDO pin is set for address ``0x77``, change the sensor node's ``reg`` value in
+the overlay to ``<0x77>``. Zephyr's built-in BME280 sensor driver is used; the
+external Bosch SensorAPI library is not needed.
 
 Building and Running
 ********************
@@ -53,7 +68,8 @@ Build and flash for the nRF5340 DK as follows:
    :goals: build flash
    :compact:
 
-After flashing, the LED blinks and the OLED shows its current state.
+After flashing, the LED blinks and the OLED updates temperature, humidity,
+pressure, and LED state once per second.
 
 Build errors
 ************
