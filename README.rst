@@ -29,20 +29,31 @@ Your board must:
    Zephyr's :ref:`boards`).
 #. Have the LED configured using the ``led0`` devicetree alias.
 
+SSD1306 OLED
+************
+
+For the nRF5340 DK, connect a 128x64 I2C SSD1306 module as follows:
+
+* VCC to 3V3
+* GND to GND
+* SDA to Arduino SDA (P1.02)
+* SCL to Arduino SCL (P1.03)
+
+The board overlay configures the display at I2C address ``0x3c``. The OLED
+shows the current LED state while the LED continues to blink.
+
 Building and Running
 ********************
 
-Build and flash Blinky as follows, changing ``reel_board`` for your board:
+Build and flash for the nRF5340 DK as follows:
 
 .. zephyr-app-commands::
-   :zephyr-app: samples/basic/blinky
-   :board: reel_board
+   :zephyr-app: .
+   :board: nrf5340dk/nrf5340/cpuapp
    :goals: build flash
    :compact:
 
-After flashing, the LED starts to blink and messages with the current LED state
-are printed on the console. If a runtime error occurs, the sample exits without
-printing to the console.
+After flashing, the LED blinks and the OLED shows its current state.
 
 Build errors
 ************
