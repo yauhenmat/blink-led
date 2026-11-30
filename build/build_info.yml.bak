@@ -1,5 +1,0 @@
-west:
-  command: /home/yauhen/zephyrproject/.venv/bin/west build -p always -b nrf5340dk/nrf5340/cpuapp
-    /home/yauhen/Documents/Learning/Zephyr/Yauhen/apps/blink-led
-  topdir: /home/yauhen/zephyrproject
-  version: 1.5.0
