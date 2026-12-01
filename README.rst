@@ -57,6 +57,24 @@ SDO pin is set for address ``0x77``, change the sensor node's ``reg`` value in
 the overlay to ``<0x77>``. Zephyr's built-in BME280 sensor driver is used; the
 external Bosch SensorAPI library is not needed.
 
+SD card
+*******
+
+Connect a 3.3 V-compatible SPI SD-card module to the nRF5340 DK Arduino
+header:
+
+* CS to D10 (P1.12)
+* MOSI to D11 (P1.13)
+* MISO to D12 (P1.14)
+* SCK to D13 (P1.15)
+* VCC to 3V3 and GND to GND
+
+The card must be formatted as FAT32. The application mounts it at ``/SD:`` and
+appends a CSV sample to ``/SD:/SENSOR.CSV`` once per minute. The CSV
+contains temperature in Celsius and pressure in kPa; humidity in percent is
+included when the sensor supports that channel. The card is not formatted by
+the application.
+
 Building and Running
 ********************
 
@@ -69,7 +87,8 @@ Build and flash for the nRF5340 DK as follows:
    :compact:
 
 After flashing, the LED blinks and the OLED updates temperature, humidity,
-pressure, and LED state once per second.
+pressure, and LED state once per second. Sensor readings are appended to the
+SD-card CSV file once per minute.
 
 Build errors
 ************

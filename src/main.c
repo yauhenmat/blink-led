@@ -14,6 +14,8 @@
 #include <zephyr/display/cfb.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/drivers/i2c.h>
+#include <zephyr/fs/fs.h>
+#include <ff.h>
 
 LOG_MODULE_REGISTER(blink_led, LOG_LEVEL_INF);
 
@@ -36,8 +38,19 @@ static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED0_NODE, gpios);
 
 #define FONT_FIRST_CHAR 32
 #define FONT_LAST_CHAR 'k'
+#define SD_MOUNT_POINT "/SD:"
+#define LOG_FILE_PATH SD_MOUNT_POINT "/SENSOR.CSV"
+#define LOG_INTERVAL_MS (60 * MSEC_PER_SEC)
 
 static uint8_t display_font[FONT_LAST_CHAR - FONT_FIRST_CHAR + 1][16];
+static FATFS sd_fat_fs;
+static struct fs_mount_t sd_mount = {
+	.type = FS_FATFS,
+	.flags = FS_MOUNT_FLAG_NO_FORMAT,
+	.mnt_point = SD_MOUNT_POINT,
+	.fs_data = &sd_fat_fs,
+};
+
 static const uint8_t display_font_rows[FONT_LAST_CHAR - FONT_FIRST_CHAR + 1][7] = {
 	['A' - FONT_FIRST_CHAR] = {0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11},
 	['B' - FONT_FIRST_CHAR] = {0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e},
@@ -115,8 +128,105 @@ static int format_sensor_value(char *buffer, size_t buffer_size, const char *lab
 	return (size_t)ret >= buffer_size ? -ENOSPC : 0;
 }
 
+static int write_log_text(struct fs_file_t *file, const char *text, size_t length)
+{
+	ssize_t written = fs_write(file, text, length);
+
+	if (written < 0) {
+		return written;
+	}
+
+	return (size_t)written == length ? 0 : -EIO;
+}
+
+static int log_sensor_data(const struct sensor_value *temperature,
+			   const struct sensor_value *pressure,
+			   const struct sensor_value *humidity,
+			   bool humidity_available)
+{
+	struct fs_dirent entry;
+	struct fs_file_t file;
+	char temperature_text[16];
+	char pressure_text[16];
+	char humidity_text[16];
+	char record[64];
+	int ret;
+
+	ret = format_sensor_value(temperature_text, sizeof(temperature_text), "",
+				  temperature, "");
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = format_sensor_value(pressure_text, sizeof(pressure_text), "", pressure, "");
+	if (ret < 0) {
+		return ret;
+	}
+
+	if (humidity_available) {
+		ret = format_sensor_value(humidity_text, sizeof(humidity_text), "", humidity, "");
+		if (ret < 0) {
+			return ret;
+		}
+	}
+
+	ret = fs_stat(LOG_FILE_PATH, &entry);
+	if (ret != 0 && ret != -ENOENT) {
+		LOG_ERR("Failed to inspect log file: %d", ret);
+		return ret;
+	}
+	bool write_header = ret == -ENOENT || entry.size == 0;
+
+	fs_file_t_init(&file);
+	ret = fs_open(&file, LOG_FILE_PATH, FS_O_CREATE | FS_O_WRITE | FS_O_APPEND);
+	if (ret < 0) {
+		LOG_ERR("Failed to open log file: %d", ret);
+		return ret;
+	}
+
+	if (write_header) {
+		const char *header = humidity_available
+					     ? "temperature_c,pressure_kpa,humidity_percent\r\n"
+					     : "temperature_c,pressure_kpa\r\n";
+
+		ret = write_log_text(&file, header, strlen(header));
+		if (ret < 0) {
+			LOG_ERR("Failed to write log header: %d", ret);
+			goto close_file;
+		}
+	}
+
+	int length = humidity_available
+			     ? snprintk(record, sizeof(record), "%s,%s,%s\r\n",
+					temperature_text, pressure_text, humidity_text)
+			     : snprintk(record, sizeof(record), "%s,%s\r\n",
+					temperature_text, pressure_text);
+
+	if (length < 0 || (size_t)length >= sizeof(record)) {
+		ret = -ENOSPC;
+		goto close_file;
+	}
+
+	ret = write_log_text(&file, record, (size_t)length);
+	if (ret < 0) {
+		LOG_ERR("Failed to append sensor sample: %d", ret);
+	}
+
+close_file:
+	{
+		int close_ret = fs_close(&file);
+
+		if (ret == 0 && close_ret < 0) {
+			LOG_ERR("Failed to close log file: %d", close_ret);
+			ret = close_ret;
+		}
+	}
+
+	return ret;
+}
+
 static int show_sensor_data(const struct device *display, const struct device *sensor,
-			    bool led_state)
+			    bool led_state, bool save_log)
 {
 	struct sensor_value temperature;
 	struct sensor_value humidity;
@@ -176,6 +286,13 @@ static int show_sensor_data(const struct device *display, const struct device *s
 		return ret;
 	}
 
+	if (save_log) {
+		ret = log_sensor_data(&temperature, &pressure, &humidity, humidity_available);
+		if (ret < 0) {
+			LOG_ERR("Failed to log sensor sample: %d", ret);
+		}
+	}
+
 	ret = cfb_framebuffer_clear(display, false);
 	if (ret < 0) {
 		return ret;
@@ -210,6 +327,7 @@ int main(void)
 	const struct device *sensor = DEVICE_DT_GET(BME280_NODE);
 	int ret;
 	bool led_state = true;
+	int64_t next_log_time = k_uptime_get() + LOG_INTERVAL_MS;
 
 	uint8_t id = 0;
 	ret = i2c_reg_read_byte_dt(&bme_i2c, 0xD0, &id);
@@ -224,6 +342,13 @@ int main(void)
 		LOG_ERR("BME280 sensor is not ready");
 		return -ENODEV;
 	}
+
+	ret = fs_mount(&sd_mount);
+	if (ret < 0) {
+		LOG_ERR("Failed to mount FAT32 SD card: %d", ret);
+		return ret;
+	}
+	LOG_INF("SD card mounted at %s", SD_MOUNT_POINT);
 
 	ret = display_set_pixel_format(display, PIXEL_FORMAT_MONO10);
 	if (ret < 0) {
@@ -259,7 +384,7 @@ int main(void)
 		return ret;
 	}
 
-	ret = show_sensor_data(display, sensor, led_state);
+	ret = show_sensor_data(display, sensor, led_state, false);
 	if (ret < 0) {
 		LOG_ERR("Failed to read sensor or update display: %d", ret);
 		return ret;
@@ -274,7 +399,14 @@ int main(void)
 
 		led_state = !led_state;
 		LOG_INF("LED state: %s", led_state ? "ON" : "OFF");
-		ret = show_sensor_data(display, sensor, led_state);
+		int64_t now = k_uptime_get();
+		bool save_log = now >= next_log_time;
+
+		if (save_log) {
+			next_log_time += LOG_INTERVAL_MS;
+		}
+
+		ret = show_sensor_data(display, sensor, led_state, save_log);
 		if (ret < 0) {
 			LOG_ERR("Failed to read sensor or update display: %d", ret);
 			return ret;
