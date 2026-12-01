@@ -13,8 +13,12 @@
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/display/cfb.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/drivers/i2c.h>
 
 LOG_MODULE_REGISTER(blink_led, LOG_LEVEL_INF);
+
+#define BME_NODE DT_COMPAT_GET_ANY_STATUS_OKAY(bosch_bme280)
+static const struct i2c_dt_spec bme_i2c = I2C_DT_SPEC_GET(BME_NODE);
 
 /* 1000 msec = 1 sec */
 #define SLEEP_TIME_MS   1000
@@ -206,6 +210,10 @@ int main(void)
 	const struct device *sensor = DEVICE_DT_GET(BME280_NODE);
 	int ret;
 	bool led_state = true;
+
+	uint8_t id = 0;
+	ret = i2c_reg_read_byte_dt(&bme_i2c, 0xD0, &id);
+	printk("chip id read: ret=%d id=0x%02x (0x60=BME280, 0x58=BMP280)\n", ret, id);
 
 	if (!device_is_ready(display)) {
 		LOG_ERR("Display device is not ready");
