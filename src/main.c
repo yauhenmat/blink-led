@@ -39,10 +39,15 @@ static const struct gpio_dt_spec led = GPIO_DT_SPEC_GET(LED0_NODE, gpios);
 #define FONT_FIRST_CHAR 32
 #define FONT_LAST_CHAR 'k'
 #define SD_MOUNT_POINT "/SD:"
-#define LOG_FILE_PATH SD_MOUNT_POINT "/SENSOR.CSV"
 #define LOG_INTERVAL_MS (60 * MSEC_PER_SEC)
+#define LOG_FILENAME_PREFIX "LOG"
+#define LOG_FILENAME_EXTENSION ".CSV"
+#define LOG_FILENAME_LENGTH 12
+#define LOG_MAX_INDEX 99999U
 
 static uint8_t display_font[FONT_LAST_CHAR - FONT_FIRST_CHAR + 1][16];
+static char current_log_path[sizeof(SD_MOUNT_POINT) + LOG_FILENAME_LENGTH + 1];
+static uint32_t record_count;
 static FATFS sd_fat_fs;
 static struct fs_mount_t sd_mount = {
 	.type = FS_FATFS,
@@ -139,6 +144,104 @@ static int write_log_text(struct fs_file_t *file, const char *text, size_t lengt
 	return (size_t)written == length ? 0 : -EIO;
 }
 
+static int get_log_file_index(const char *filename, uint32_t *index)
+{
+	uint32_t value = 0;
+
+	if (strlen(filename) != LOG_FILENAME_LENGTH ||
+	    strncmp(filename, LOG_FILENAME_PREFIX, strlen(LOG_FILENAME_PREFIX)) != 0 ||
+	    strcmp(filename + LOG_FILENAME_LENGTH - strlen(LOG_FILENAME_EXTENSION),
+		   LOG_FILENAME_EXTENSION) != 0) {
+		return -ENOENT;
+	}
+
+	for (size_t i = strlen(LOG_FILENAME_PREFIX);
+	     i < LOG_FILENAME_LENGTH - strlen(LOG_FILENAME_EXTENSION); i++) {
+		if (filename[i] < '0' || filename[i] > '9') {
+			return -ENOENT;
+		}
+
+		value = value * 10U + (uint32_t)(filename[i] - '0');
+	}
+
+	*index = value;
+	return 0;
+}
+
+static int create_new_log_file(void)
+{
+	struct fs_dir_t directory;
+	struct fs_dirent entry;
+	struct fs_file_t file;
+	uint32_t highest_index = 0;
+	int ret;
+
+	fs_dir_t_init(&directory);
+	ret = fs_opendir(&directory, SD_MOUNT_POINT);
+	if (ret < 0) {
+		LOG_ERR("Failed to open SD-card root directory: %d", ret);
+		return ret;
+	}
+
+	while (true) {
+		ret = fs_readdir(&directory, &entry);
+		if (ret < 0) {
+			LOG_ERR("Failed to read SD-card root directory: %d", ret);
+			break;
+		}
+		if (entry.name[0] == '\0') {
+			ret = 0;
+			break;
+		}
+
+		uint32_t index;
+
+		if (entry.type == FS_DIR_ENTRY_FILE &&
+		    get_log_file_index(entry.name, &index) == 0 &&
+		    index > highest_index) {
+			highest_index = index;
+		}
+	}
+
+	int close_ret = fs_closedir(&directory);
+	if (ret == 0 && close_ret < 0) {
+		LOG_ERR("Failed to close SD-card root directory: %d", close_ret);
+		ret = close_ret;
+	}
+	if (ret < 0) {
+		return ret;
+	}
+	if (highest_index >= LOG_MAX_INDEX) {
+		LOG_ERR("No unused indexed log filename is available");
+		return -ENOSPC;
+	}
+
+	uint32_t next_index = highest_index + 1U;
+	ret = snprintk(current_log_path, sizeof(current_log_path),
+		       SD_MOUNT_POINT "/" LOG_FILENAME_PREFIX "%05u" LOG_FILENAME_EXTENSION,
+		       next_index);
+	if (ret < 0 || (size_t)ret >= sizeof(current_log_path)) {
+		return -ENAMETOOLONG;
+	}
+
+	fs_file_t_init(&file);
+	ret = fs_open(&file, current_log_path, FS_O_CREATE | FS_O_WRITE);
+	if (ret < 0) {
+		LOG_ERR("Failed to create log file %s: %d", current_log_path, ret);
+		return ret;
+	}
+
+	ret = fs_close(&file);
+	if (ret < 0) {
+		LOG_ERR("Failed to close new log file %s: %d", current_log_path, ret);
+		return ret;
+	}
+
+	record_count = 0;
+	LOG_INF("Created log file %s", current_log_path);
+	return 0;
+}
+
 static int log_sensor_data(const struct sensor_value *temperature,
 			   const struct sensor_value *pressure,
 			   const struct sensor_value *humidity,
@@ -170,7 +273,7 @@ static int log_sensor_data(const struct sensor_value *temperature,
 		}
 	}
 
-	ret = fs_stat(LOG_FILE_PATH, &entry);
+	ret = fs_stat(current_log_path, &entry);
 	if (ret != 0 && ret != -ENOENT) {
 		LOG_ERR("Failed to inspect log file: %d", ret);
 		return ret;
@@ -178,9 +281,9 @@ static int log_sensor_data(const struct sensor_value *temperature,
 	bool write_header = ret == -ENOENT || entry.size == 0;
 
 	fs_file_t_init(&file);
-	ret = fs_open(&file, LOG_FILE_PATH, FS_O_CREATE | FS_O_WRITE | FS_O_APPEND);
+	ret = fs_open(&file, current_log_path, FS_O_CREATE | FS_O_WRITE | FS_O_APPEND);
 	if (ret < 0) {
-		LOG_ERR("Failed to open log file: %d", ret);
+		LOG_ERR("Failed to open log file %s: %d", current_log_path, ret);
 		return ret;
 	}
 
@@ -222,11 +325,15 @@ close_file:
 		}
 	}
 
+	if (ret == 0) {
+		record_count++;
+	}
+
 	return ret;
 }
 
 static int show_sensor_data(const struct device *display, const struct device *sensor,
-			    bool led_state, bool save_log)
+			    bool save_log)
 {
 	struct sensor_value temperature;
 	struct sensor_value humidity;
@@ -234,6 +341,7 @@ static int show_sensor_data(const struct device *display, const struct device *s
 	char temperature_text[16];
 	char humidity_text[16];
 	char pressure_text[16];
+	char record_count_text[16];
 	bool humidity_available = true;
 	int ret;
 
@@ -313,7 +421,8 @@ static int show_sensor_data(const struct device *display, const struct device *s
 		return ret;
 	}
 
-	ret = cfb_print(display, led_state ? "LED: ON" : "LED: OFF", 0, 48);
+	snprintk(record_count_text, sizeof(record_count_text), "REC: %u", record_count);
+	ret = cfb_print(display, record_count_text, 0, 48);
 	if (ret < 0) {
 		return ret;
 	}
@@ -350,6 +459,11 @@ int main(void)
 	}
 	LOG_INF("SD card mounted at %s", SD_MOUNT_POINT);
 
+	ret = create_new_log_file();
+	if (ret < 0) {
+		return ret;
+	}
+
 	ret = display_set_pixel_format(display, PIXEL_FORMAT_MONO10);
 	if (ret < 0) {
 		ret = display_set_pixel_format(display, PIXEL_FORMAT_MONO01);
@@ -384,7 +498,7 @@ int main(void)
 		return ret;
 	}
 
-	ret = show_sensor_data(display, sensor, led_state, false);
+	ret = show_sensor_data(display, sensor, false);
 	if (ret < 0) {
 		LOG_ERR("Failed to read sensor or update display: %d", ret);
 		return ret;
@@ -406,7 +520,7 @@ int main(void)
 			next_log_time += LOG_INTERVAL_MS;
 		}
 
-		ret = show_sensor_data(display, sensor, led_state, save_log);
+		ret = show_sensor_data(display, sensor, save_log);
 		if (ret < 0) {
 			LOG_ERR("Failed to read sensor or update display: %d", ret);
 			return ret;

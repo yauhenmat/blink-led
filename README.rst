@@ -70,10 +70,11 @@ header:
 * VCC to 3V3 and GND to GND
 
 The card must be formatted as FAT32. The application mounts it at ``/SD:`` and
-appends a CSV sample to ``/SD:/SENSOR.CSV`` once per minute. The CSV
-contains temperature in Celsius and pressure in kPa; humidity in percent is
-included when the sensor supports that channel. The card is not formatted by
-the application.
+creates a new indexed CSV file (``LOG00001.CSV``, ``LOG00002.CSV``, etc.) on
+each boot. It appends one sample per minute. The CSV contains temperature in
+Celsius and pressure in kPa; humidity in percent is included when the sensor
+supports that channel. The display shows the number of records written to the
+current file. The card is not formatted by the application.
 
 Building and Running
 ********************
@@ -87,8 +88,8 @@ Build and flash for the nRF5340 DK as follows:
    :compact:
 
 After flashing, the LED blinks and the OLED updates temperature, humidity,
-pressure, and LED state once per second. Sensor readings are appended to the
-SD-card CSV file once per minute.
+pressure, and the current file's record count once per second. Sensor readings
+are appended to the SD-card CSV file once per minute.
 
 Build errors
 ************
